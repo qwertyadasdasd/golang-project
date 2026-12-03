@@ -2,7 +2,28 @@ package modifiers
 
 import(
 	"financialExchange/enum"
+	"errors"
 )
+
+
+func Mutate(valueSell, valueBuy *enum.Order) error {
+	qty := min(valueSell.Quantity, valueBuy.Quantity)
+	if qty <= 0 {
+		return errors.New("объём должен быть больше нуля")
+	}
+
+	valueSell.Quantity -= qty
+	valueBuy.Quantity -= qty
+
+	if valueSell.Quantity == 0 {
+		valueSell.Status = enum.OrderStatusFilled
+	}
+	if valueBuy.Quantity == 0 {
+		valueBuy.Status = enum.OrderStatusFilled
+	}
+
+	return nil
+}
 
 //это функция обертка которая необходима для передачи анонимной функции в качестве аргумента 
 func ModifierForOrder(sellerQuantity float64) func(enum.Order) enum.Order {

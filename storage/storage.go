@@ -65,7 +65,7 @@ func (store *Store[K, V]) UpdatePair(keySell, keyBuy K, mutate func(valueSell, v
 	if keySell == keyBuy {
 		return ErrSameKey
 	}
-	
+
 	// Блокируем мапу от других горутин до выхода из функции
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
@@ -90,8 +90,6 @@ func (store *Store[K, V]) UpdatePair(keySell, keyBuy K, mutate func(valueSell, v
 
 	return nil
 }
-
-
 
 type IndexedStorage[K comparable, V any] struct {
 	//требует уточнения
