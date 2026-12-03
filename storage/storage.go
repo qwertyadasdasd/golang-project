@@ -59,6 +59,40 @@ func (store *Store[K, V]) Update(key K, modif func(V) V) (V, bool) {
 	return UpdatedValue, true
 }
 
+// UpdatePair атомарно обновляет два элемента за одну блокировку.
+func (store *Store[K, V]) UpdatePair(keySell, keyBuy K, mutate func(valueSell, valueBuy *V) error) error {
+	// Защита от работы с одним и тем же ключом
+	if keySell == keyBuy {
+		return ErrSameKey
+	}
+	
+	// Блокируем мапу от других горутин до выхода из функции
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	// Достаём значения по ключам и флаги их наличия
+	valueSell, okSell := store.items[keySell]
+	valueBuy, okBuy := store.items[keyBuy]
+
+	// Проверяем наличие обоих элементов
+	if !okSell || !okBuy {
+		return ErrNotFound
+	}
+
+	// Меняем копии; при ошибке выходим без сохранения
+	if err := mutate(&valueSell, &valueBuy); err != nil {
+		return err
+	}
+
+	// Сохраняем изменения в мапу
+	store.items[keySell] = valueSell
+	store.items[keyBuy] = valueBuy
+
+	return nil
+}
+
+
+
 type IndexedStorage[K comparable, V any] struct {
 	//требует уточнения
 	mutex sync.RWMutex
