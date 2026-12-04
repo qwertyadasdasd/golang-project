@@ -1,10 +1,9 @@
 package modifiers
 
-import(
-	"financialExchange/enum"
+import (
 	"errors"
+	"financialExchange/enum"
 )
-
 
 func Mutate(quantity float64) func(valueSell, valueBuy *enum.Order) error {
 	return func(valueSell, valueBuy *enum.Order) error {
@@ -12,29 +11,33 @@ func Mutate(quantity float64) func(valueSell, valueBuy *enum.Order) error {
 			return errors.New("объём должен быть больше нуля")
 		}
 
-		valueSell.Quantity -= quantity
-		valueBuy.Quantity -= quantity
+		valueSell.Filled += quantity
+		valueBuy.Filled += quantity
 
-		if valueSell.Quantity == 0 {
+		if valueSell.Filled >= valueSell.Quantity {
 			valueSell.Status = enum.OrderStatusFilled
+		} else {
+			valueSell.Status = enum.OrderStatusPartiallyFilled
 		}
-		if valueBuy.Quantity == 0 {
+
+		if valueBuy.Filled >= valueBuy.Quantity {
 			valueBuy.Status = enum.OrderStatusFilled
+		} else {
+			valueBuy.Status = enum.OrderStatusPartiallyFilled
 		}
 
 		return nil
 	}
 }
 
-
-//это функция обертка которая необходима для передачи анонимной функции в качестве аргумента 
+// это функция обертка которая необходима для передачи анонимной функции в качестве аргумента
 func ModifierForOrder(sellerQuantity float64) func(enum.Order) enum.Order {
-	return func(order enum.Order) enum.Order{
+	return func(order enum.Order) enum.Order {
 		order.Filled += sellerQuantity
 
-		if order.Filled >= order.Quantity{
+		if order.Filled >= order.Quantity {
 			order.Status = enum.OrderStatusFilled
-		} else{
+		} else {
 			order.Status = enum.OrderStatusPartiallyFilled
 		}
 		return order

@@ -3,12 +3,23 @@ package main
 import (
 	"financialExchange/storage"
 	"financialExchange/enum"
+	"financialExchange/modifier" 
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"uuid"
 	"time"
 )
+
+var (
+	ErrNotFound = errors.New("заявка не найдена в хранилище")
+	ErrSymbolMismatch = errors.New("несовпадение валют заявок")
+	ErrOrderCompleted = errors.New("одна или обе заявки уже завершены")
+	ErrPriceMismatch = errors.New("цена покупки ниже цены продажи")
+	ErrInvalidQty = errors.New("некорректный объём сделки")
+)
+
 
 func main(){
 	options := slog.HandlerOptions{
@@ -17,8 +28,8 @@ func main(){
 	handler := slog.NewJSONHandler(os.Stdout, &options)
 	logger := slog.New(handler)
 
-	orderBook := storage.NewIndexedStorage[uuid.UUID, enum.Order](10)
-	tradeStore := storage.NewIndexedStorage[uuid.UUID, enum.Trade](10)
+	orderBook := storage.NewStore[uuid.UUID, enum.Order](10)
+	tradeStore := storage.NewStore[uuid.UUID, enum.Trade](10)
 
 	uuidOrder1 := uuid.NewV7()
 	uuidOrder2 := uuid.NewV7()
@@ -61,10 +72,17 @@ func main(){
 
 	fmt.Scanln()
 
-	trade, ok := matchOrders(orderBook, tradeStore, orderBuy.ID, orderSell.ID, logger)
-	if ok {
+	trade, err := matchOrders(orderBook, tradeStore, orderBuy.ID, orderSell.ID, logger)
+	if err != nil {
+		if errors.Is(err, ErrPriceMismatch) || errors.Is(err, ErrSymbolMismatch) || errors.Is(err, ErrOrderCompleted) {
+			logger.Warn("Сделка не выполнена", "error", err)
+		} else {
+			logger.Error("Ошибка при сведении заявок", "error", err)
+		}
+	} else {
 		logger.Info("Сделка сохранена в хранилище", "trade", trade)
 	}
+
 
 	// logger.Info("Зарегистрирована сделка",
 	// 		slog.String("Type", orderBuy.Type.String()),
@@ -79,51 +97,46 @@ func main(){
 }
 
 // matchOrders сопоставляет заявки на покупку и продажу, создаёт Trade и сохраняет его в tradeStore.
-func matchOrders(storage storage.Store[uuid.UUID, enum.Order], tradeStore storage.Store[uuid.UUID, enum.Trade], buyID uuid.UUID, sellID uuid.UUID, logger *slog.Logger) (enum.Trade, bool) {
+func matchOrders(storage *storage.Store[uuid.UUID, enum.Order], tradeStore *storage.Store[uuid.UUID, enum.Trade], buyID uuid.UUID, sellID uuid.UUID, logger *slog.Logger) (enum.Trade, error) {
 	// Получаем заявки на покупку и продажу из хранилища
 	buyOrder, buyOk := storage.Get(buyID)
-	sellOrder, sellOk := storage.Get(sellID)
+	if !buyOk {
+		return enum.Trade{}, fmt.Errorf("buyID %s: %w", buyID, ErrNotFound)
+	}
 
-	// Проверяем, что обе заявки найдены
-	if !buyOk || !sellOk{
-		logger.Error("Возникли ошибки с поиском заказов в хранилище")
-		return enum.Trade{}, false
+	sellOrder, sellOk := storage.Get(sellID)
+	if !sellOk {
+		return enum.Trade{}, fmt.Errorf("sellID %s: %w", sellID, ErrNotFound)
 	}
 
 	// Проверяем совпадение валюты заявок
-	if buyOrder.Symbo != sellOrder.Symbo{
-		logger.Warn("Сделка не может быть осуществлена в связи несовпадением валют")
-		return enum.Trade{}, false
+	if buyOrder.Symbo != sellOrder.Symbo {
+		return enum.Trade{}, fmt.Errorf("%w: %s != %s", ErrSymbolMismatch, buyOrder.Symbo, sellOrder.Symbo)
 	}
 
 	// Проверяем, что заявки ещё не завершены
-	if buyOrder.Status == enum.OrderStatusFilled || sellOrder.Status == enum.OrderStatusFilled{
-		logger.Warn("Заказы уже завершены")
-		return enum.Trade{}, false
+	if buyOrder.Status == enum.OrderStatusFilled || sellOrder.Status == enum.OrderStatusFilled {
+		return enum.Trade{}, ErrOrderCompleted
 	}
 
 	// Проверяем, что цена покупки не ниже цены продажи
-	if buyOrder.Price < sellOrder.Price{
-		logger.Info("Сделка не может быть совершена из-за несовпадения цен")
-		return enum.Trade{}, false
+	if buyOrder.Price < sellOrder.Price {
+		return enum.Trade{}, fmt.Errorf("%w: buy %.2f < sell %.2f", ErrPriceMismatch, buyOrder.Price, sellOrder.Price)
 	}
 
 	// Вычисляем объём сделки как минимум из оставшихся объёмов обеих заявок
 	quantityTrade := min(buyOrder.Remaining(), sellOrder.Remaining())
-
-	// Обновляем заявку на покупку
-	updatedBuyOrder, ok := storage.Update(buyID, modifiers.ModifierForOrder(quantityTrade))
-
-	if !ok{
-		logger.Error("Произошла ошибка при обновлении buyOrder")
+	if quantityTrade <= 0 {
+		return enum.Trade{}, ErrInvalidQty
 	}
 
-	// Обновляем заявку на продажу
-	updatedSellOrder, ok := storage.Update(sellID, modifiers.ModifierForOrder(quantityTrade))
-
-	if !ok{
-		logger.Error("Произошла ошибка при обновлении sellOrder")
+	// Атомарно обновляем обе заявки
+	if err := storage.UpdatePair(sellID, buyID, modifiers.Mutate(quantityTrade)); err != nil {
+		return enum.Trade{}, fmt.Errorf("ошибка обновления заявок: %w", err)
 	}
+
+	updatedBuyOrder, _ := storage.Get(buyID)
+	updatedSellOrder, _ := storage.Get(sellID)
 
 	logger.Info("Заявки обновлены", "buy_order", updatedBuyOrder, "sell_order", updatedSellOrder)
 
@@ -135,21 +148,19 @@ func matchOrders(storage storage.Store[uuid.UUID, enum.Order], tradeStore storag
 		Symbol:      buyOrder.Symbo,
 		Price:       sellOrder.Price,
 		Quantity:    quantityTrade,
-		CreatedAt:   time.Now().UTC(),
+		ExecutedAt:  time.Now().UTC(),
 	}
 	tradeStore.Put(trade.ID, trade)
 
 	logger.Info("Сделка успешно проведена",
-				slog.Float64("quantity", quantityTrade),
-				slog.Any("trade", trade),
-				slog.Any("buy_order", updatedBuyOrder),
-				slog.Any("sell_order", updatedSellOrder),
+		slog.Float64("quantity", quantityTrade),
+		slog.Any("trade", trade),
+		slog.Any("buy_order", updatedBuyOrder),
+		slog.Any("sell_order", updatedSellOrder),
 	)
 
-	return trade, true
+	return trade, nil
 }
-
-
 
 
 
