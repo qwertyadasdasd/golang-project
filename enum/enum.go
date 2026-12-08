@@ -1,4 +1,4 @@
-package enum
+ackage enum
 
 import (
 	//"google/uuid"

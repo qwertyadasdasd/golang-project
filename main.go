@@ -159,6 +159,8 @@ func matchOrders(storage *storage.Store[uuid.UUID, enum.Order], tradeStore *stor
 		slog.Any("sell_order", updatedSellOrder),
 	)
 
+	
+
 	return trade, nil
 }
 

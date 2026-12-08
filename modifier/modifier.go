@@ -25,7 +25,6 @@ func Mutate(quantity float64) func(valueSell, valueBuy *enum.Order) error {
 		} else {
 			valueBuy.Status = enum.OrderStatusPartiallyFilled
 		}
-
 		return nil
 	}
 }
